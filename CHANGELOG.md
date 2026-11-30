@@ -8,6 +8,22 @@ Versions match the number shown in the app footer and in `README.md`.
 
 ---
 
+## Unreleased
+
+- **Screen share is far cheaper to send.** It captured at up to 60 fps and sent a fixed 4 Mbps
+  to every viewer, each viewer being a separate encode. It now has two profiles, picked under
+  Options → Screen Share. **Text** (the default) is up to 1080p at 15 fps with 2.5 Mbps per
+  viewer. **Motion** is 720p at 30 fps with 4 Mbps. Above four peers each drops to 1.5 / 2.5 Mbps,
+  and low-bandwidth mode caps both at 800 kbps. The capture size no longer follows the camera
+  quality setting, so a 480p camera no longer blurs shared text. Switching profile mid-share
+  retunes the live capture with no renegotiation.
+- **Camera budgets scale with the room.** Every peer used to get 1.5 Mbps at an uncapped frame
+  rate. It is now 1.5 Mbps / 30 fps with up to 2 peers, 1 Mbps / 24 fps with 3–4, and 600 kbps /
+  20 fps with 5 or more. Budgets are rebalanced as people join and leave. Mobile capture is capped
+  at 30 fps, and while presenting the camera drops to 15 fps. The camera encoding logic that was
+  copied in five places is now one function.
+- **Tron is the default theme.** This only affects people who have never picked a theme.
+
 ## v2.6 — 2026-10-04
 
 - **The header bar is about 40% shorter.** Most of its height was empty space inside the

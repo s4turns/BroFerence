@@ -314,6 +314,8 @@ class ConferenceClient {
         this.prejoinVideoEnabled = false;
         this.lowBandwidthMode = this.isMobileDevice() || localStorage.getItem('broference-low-bandwidth') === 'true';
         this.videoQuality = localStorage.getItem('broference-video-quality') || '720';
+        // Screen share profile: 'text' (sharp, low fps) or 'motion' (smooth, 720p).
+        this.screenShareMode = localStorage.getItem('broference-screen-mode') === 'motion' ? 'motion' : 'text';
         // Signaling transport: 'auto' (QUIC with WSS fallback), 'quic', or 'websocket'.
         // WebSocket is the default: it is the transport whose disconnect handling is backed by
         // the library's own keepalive, so a peer that vanishes is reaped without waiting on a
@@ -1158,6 +1160,11 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
             videoQualitySelect.value = this.videoQuality;
             videoQualitySelect.addEventListener('change', () => this.setVideoQuality(videoQualitySelect.value));
         }
+        const screenModeSelect = document.getElementById('screenShareModeSelect');
+        if (screenModeSelect) {
+            screenModeSelect.value = this.screenShareMode;
+            screenModeSelect.addEventListener('change', () => this.setScreenShareMode(screenModeSelect.value));
+        }
 
         // Options menu camera and mic selectors
         const cameraDeviceSelect = document.getElementById('cameraDeviceSelect');
@@ -1201,7 +1208,7 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
         const themeSelect = document.getElementById('themeSelect');
         if (themeSelect) {
             // Load saved theme
-            const savedTheme = localStorage.getItem('broference-theme') || 'breach';
+            const savedTheme = localStorage.getItem('broference-theme') || 'tron';
             this.setTheme(savedTheme);
             themeSelect.value = savedTheme;
 
@@ -1341,6 +1348,9 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
         // would be a setting that silently does nothing.
         const qualityRow = document.getElementById('videoQualitySelect').closest('.options-item');
         if (qualityRow) qualityRow.classList.add('desktop-only');
+        // Mobile browsers mostly cannot share a screen at all.
+        const screenModeRow = document.getElementById('screenShareModeSelect').closest('.options-item');
+        if (screenModeRow) screenModeRow.classList.add('desktop-only');
 
         // Shared backdrop for the per-tile action sheets.
         this.tileSheetBackdrop = document.createElement('div');
@@ -2392,7 +2402,7 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
             return c;
         }
         if (this.isMobileDevice()) {
-            return { facingMode: 'user', width: { ideal: 640, max: 1280 }, height: { ideal: 480, max: 720 } };
+            return { facingMode: 'user', width: { ideal: 640, max: 1280 }, height: { ideal: 480, max: 720 }, frameRate: { ideal: 24, max: 30 } };
         }
         const qualityMap = {
             '480':  { width: { ideal: 854,  max: 854  }, height: { ideal: 480,  max: 480  }, frameRate: { ideal: 24, max: 30 } },
@@ -3265,6 +3275,8 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
 
         // Apply or remove bitrate caps on all existing peer connections
         this.applyBandwidthToSenders();
+        // A live screen capture has its own frame-rate cap tied to this mode.
+        if (this.screenStream) this.setScreenShareMode(this.screenShareMode);
 
         console.log('Low bandwidth mode:', this.lowBandwidthMode ? 'ON' : 'OFF');
         this.logEvent(`low-bandwidth mode ${this.lowBandwidthMode ? 'on' : 'off'}`, this.lowBandwidthMode ? 'warn' : 'info');
@@ -3404,20 +3416,15 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
     }
 
     applyBandwidthToSenders() {
-        const videoBitrate = this.lowBandwidthMode ? 200000 : 1500000; // 200kbps low-band, else 1.5Mbps cap (mesh CPU/bandwidth guard)
         const audioBitrate = (this.lowBandwidthMode || this.isMobileDevice()) ? 64000 : 256000; // 64kbps mobile/low-band, 256kbps desktop
 
         this.peerConnections.forEach((peer) => {
             peer.connection.getSenders().forEach(sender => {
-                if (!sender.track || !sender.getParameters) return;
+                if (!sender.track || sender.track.kind !== 'audio' || !sender.getParameters) return;
                 try {
                     const params = sender.getParameters();
                     if (!params.encodings || params.encodings.length === 0) return;
-                    if (sender.track.kind === 'video') {
-                        params.encodings[0].maxBitrate = videoBitrate;
-                    } else if (sender.track.kind === 'audio') {
-                        params.encodings[0].maxBitrate = audioBitrate;
-                    }
+                    params.encodings[0].maxBitrate = audioBitrate;
                     sender.setParameters(params).catch(err => {
                         console.warn('Could not apply bandwidth limit:', err);
                     });
@@ -3425,6 +3432,51 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
                     console.warn('Error applying bandwidth limits:', err);
                 }
             });
+        });
+        this.applyCameraEncoding();
+        this.applyScreenEncodingToAll();
+    }
+
+    // In a full mesh every peer costs the sender another camera encode and
+    // another copy on the uplink, so the per-peer budget shrinks as the room
+    // grows. While we are presenting, the camera gives way to the screen.
+    cameraEncodingPolicy() {
+        if (this.screenBroadcasting) {
+            return {
+                maxBitrate: this.cameraBitrateDuringShare(),
+                maxFramerate: this.lowBandwidthMode ? 10 : 15,
+                scaleResolutionDownBy: 2
+            };
+        }
+        if (this.lowBandwidthMode) return { maxBitrate: 200000, maxFramerate: 15 };
+        const peers = this.peerConnections.size;
+        if (peers <= 2) return { maxBitrate: 1500000, maxFramerate: 30 };
+        if (peers <= 4) return { maxBitrate: 1000000, maxFramerate: 24 };
+        return { maxBitrate: 600000, maxFramerate: 20 };
+    }
+
+    // The single place camera sender parameters are set. Re-run whenever the
+    // inputs change: a peer joins or leaves, low-bandwidth mode toggles, or a
+    // screen share starts or stops.
+    applyCameraEncoding() {
+        const policy = this.cameraEncodingPolicy();
+        this.peerConnections.forEach(peer => {
+            const sender = peer.connection.getSenders().find(s => s.track && s.track.kind === 'video');
+            if (!sender || !sender.getParameters) return;
+            try {
+                const params = sender.getParameters();
+                if (!params.encodings || params.encodings.length === 0) return;
+                params.degradationPreference = 'balanced';
+                const enc = params.encodings[0];
+                enc.maxBitrate = policy.maxBitrate;
+                enc.maxFramerate = policy.maxFramerate;
+                enc.scaleResolutionDownBy = policy.scaleResolutionDownBy || 1;
+                sender.setParameters(params).catch(err => {
+                    console.warn('Could not apply camera encoding:', err);
+                });
+            } catch (err) {
+                console.warn('Error applying camera encoding:', err);
+            }
         });
     }
 
@@ -3620,21 +3672,11 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
                 }
             }
 
-            // Camera bitrate: the normal mesh cap, or the reduced share cap if we
-            // are presenting (the screen PC needs the headroom more than the webcam).
-            if (track.kind === 'video' && sender.getParameters) {
-                const parameters = sender.getParameters();
-                if (parameters.encodings && parameters.encodings.length > 0) {
-                    parameters.encodings[0].maxBitrate = this.isScreenSharing
-                        ? this.cameraBitrateDuringShare()
-                        : (this.lowBandwidthMode ? 200000 : 1500000);
-                    if (this.isScreenSharing) parameters.encodings[0].scaleResolutionDownBy = 2;
-                    sender.setParameters(parameters).catch(err => {
-                        console.warn('Could not set video encoding parameters:', err);
-                    });
-                }
-            }
         });
+
+        // Camera budget depends on mesh size, which this peer just changed, so
+        // rebalance every camera sender, not only the new one.
+        this.applyCameraEncoding();
 
         if (createOffer && !videoTrack) pc.addTransceiver('video', { direction: 'recvonly' });
 
@@ -4648,6 +4690,12 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
         this.removeScreenPeerConnection(peerId);
         this.removeScreenReceiver(peerId);
 
+        // The mesh shrank: give the remaining peers the larger budget back.
+        if (peer) {
+            this.applyCameraEncoding();
+            this.applyScreenEncodingToAll();
+        }
+
         // Clean up audio controls
         this.remoteAudioControls.delete(peerId);
 
@@ -4958,17 +5006,42 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
         await this.createPeerConnection(peerId, username, true, this.iceServersFallback);
     }
 
-    // Screen share needs far more bitrate than a webcam and must not drop frame
-    // rate to hold resolution. Lift the per-sender cap to ~4 Mbps (0.8 Mbps in
-    // low-bandwidth mode) and pin degradationPreference so text/UI stays smooth.
+    // Screen share profiles. 'text' keeps slides/code/docs pin-sharp at a low
+    // frame rate — screen content barely moves, and each mesh viewer is a
+    // separate encode, so every frame saved is saved N times. 'motion' trades
+    // resolution for smoothness when sharing video or anything animated.
+    screenShareProfile() {
+        if (this.screenShareMode === 'motion') {
+            return {
+                width: { max: 1280 }, height: { max: 720 },
+                frameRate: this.lowBandwidthMode ? 15 : 30,
+                contentHint: 'motion',
+                degradationPreference: 'maintain-framerate'
+            };
+        }
+        return {
+            width: { max: 1920 }, height: { max: 1080 },
+            frameRate: this.lowBandwidthMode ? 8 : 15,
+            contentHint: 'detail',
+            degradationPreference: 'maintain-resolution'
+        };
+    }
+
+    screenCaptureConstraints() {
+        const p = this.screenShareProfile();
+        return { width: p.width, height: p.height, frameRate: { ideal: p.frameRate, max: p.frameRate } };
+    }
+
     applyScreenShareEncoding(sender) {
         if (!sender || !sender.getParameters) return;
+        const profile = this.screenShareProfile();
         try {
             const params = sender.getParameters();
             if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
-            params.degradationPreference = 'maintain-resolution';
-            params.encodings[0].maxBitrate = this.lowBandwidthMode ? 800000 : 4000000;
-            delete params.encodings[0].scaleResolutionDownBy;
+            params.degradationPreference = profile.degradationPreference;
+            params.encodings[0].maxBitrate = this.screenBitrateForMesh();
+            params.encodings[0].maxFramerate = profile.frameRate;
+            params.encodings[0].scaleResolutionDownBy = 1;
             sender.setParameters(params).catch(err => {
                 console.warn('Could not apply screen-share encoding:', err);
             });
@@ -4977,21 +5050,11 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
         }
     }
 
-    // Put the camera sender back under the normal mesh bitrate guard once the
-    // screen share stops, so a webcam can't hog the 4 Mbps screen budget.
-    restoreCameraEncoding(sender) {
-        if (!sender || !sender.getParameters) return;
-        try {
-            const params = sender.getParameters();
-            if (!params.encodings || params.encodings.length === 0) return;
-            params.degradationPreference = 'balanced';
-            params.encodings[0].maxBitrate = this.lowBandwidthMode ? 200000 : 1500000;
-            sender.setParameters(params).catch(err => {
-                console.warn('Could not restore camera encoding:', err);
-            });
-        } catch (err) {
-            console.warn('Error restoring camera encoding:', err);
-        }
+    applyScreenEncodingToAll() {
+        this.screenPeerConnections.forEach(entry => {
+            const sender = entry.connection.getSenders().find(s => s.track && s.track.kind === 'video');
+            if (sender) this.applyScreenShareEncoding(sender);
+        });
     }
 
     // While presenting, the camera gives up most of its budget to the screen —
@@ -5001,45 +5064,32 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
     }
 
     // The screen cap scales down as the mesh grows: every peer costs another full
-    // copy of the stream, all of it relayed through TURN.
+    // copy of the stream, all of it relayed through TURN. Text needs far less
+    // than motion — mostly-static frames compress to almost nothing.
     screenBitrateForMesh() {
         if (this.lowBandwidthMode) return 800000;
-        return this.peerConnections.size > 4 ? 2500000 : 4000000;
+        const large = this.peerConnections.size > 4;
+        if (this.screenShareMode === 'motion') return large ? 2500000 : 4000000;
+        return large ? 1500000 : 2500000;
     }
 
-    throttleCameraForShare() {
-        this.peerConnections.forEach(peer => {
-            const sender = peer.connection.getSenders().find(s => s.track && s.track.kind === 'video');
-            if (!sender || !sender.getParameters) return;
-            try {
-                const params = sender.getParameters();
-                if (!params.encodings || params.encodings.length === 0) return;
-                params.degradationPreference = 'balanced';
-                params.encodings[0].maxBitrate = this.cameraBitrateDuringShare();
-                params.encodings[0].scaleResolutionDownBy = 2;
-                sender.setParameters(params).catch(err => {
-                    console.warn('Could not throttle camera for share:', err);
-                });
-            } catch (err) {
-                console.warn('Error throttling camera for share:', err);
-            }
-        });
-    }
+    // Switch profile, live if a share is running: the capture track and every
+    // sender are retuned in place, with no renegotiation.
+    setScreenShareMode(mode) {
+        this.screenShareMode = mode === 'motion' ? 'motion' : 'text';
+        localStorage.setItem('broference-screen-mode', this.screenShareMode);
 
-    unthrottleCameraAfterShare() {
-        this.peerConnections.forEach(peer => {
-            const sender = peer.connection.getSenders().find(s => s.track && s.track.kind === 'video');
-            if (!sender || !sender.getParameters) return;
-            try {
-                const params = sender.getParameters();
-                if (!params.encodings || params.encodings.length === 0) return;
-                delete params.encodings[0].scaleResolutionDownBy;
-                sender.setParameters(params).catch(() => {});
-            } catch (err) {
-                console.warn('Error restoring camera resolution:', err);
-            }
-            this.restoreCameraEncoding(sender);
-        });
+        const select = document.getElementById('screenShareModeSelect');
+        if (select && select.value !== this.screenShareMode) select.value = this.screenShareMode;
+
+        const track = this.screenStream?.getVideoTracks()[0];
+        if (track) {
+            track.contentHint = this.screenShareProfile().contentHint;
+            track.applyConstraints(this.screenCaptureConstraints()).catch(err => {
+                console.warn('Could not apply screen capture constraints:', err);
+            });
+        }
+        this.applyScreenEncodingToAll();
     }
 
     async toggleScreenShare() {
@@ -5051,13 +5101,12 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
             }
             try {
                 // Request screen sharing with system audio
-                const screenQuality = this.getVideoConstraints();
+                // Sized by the screen profile (Text / Motion), not the camera
+                // quality setting — a 480p webcam choice must not blur shared text.
                 this.screenStream = await navigator.mediaDevices.getDisplayMedia({
                     video: {
                         cursor: 'always',
-                        width: screenQuality.width,
-                        height: screenQuality.height,
-                        frameRate: { ideal: 30, max: 60 }
+                        ...this.screenCaptureConstraints()
                     },
                     audio: {
                         // EC must stay ON: without it, system/entire-screen audio capture
@@ -5071,9 +5120,9 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
                 });
 
                 const screenVideoTrack = this.screenStream.getVideoTracks()[0];
-                // Screen content is high-detail / low-motion: hint the encoder so it
-                // keeps resolution sharp instead of collapsing frame rate.
-                screenVideoTrack.contentHint = 'detail';
+                // 'detail' keeps text sharp at the cost of frame rate; 'motion'
+                // does the opposite. Follows the presenter's chosen profile.
+                screenVideoTrack.contentHint = this.screenShareProfile().contentHint;
 
                 // Handle stream end (user clicks "Stop sharing" in browser UI)
                 screenVideoTrack.onended = () => {
@@ -5101,7 +5150,7 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
             }
         } else {
             this.stopScreenBroadcast();
-            this.unthrottleCameraAfterShare();
+            this.applyCameraEncoding();
 
             if (this.screenStream) {
                 this.screenStream.getTracks().forEach(track => track.stop());
@@ -5132,12 +5181,14 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
         const audioTrack = this.screenStream.getAudioTracks()[0];
 
         if (videoTrack) {
-            const tr = pc.addTransceiver(videoTrack, {
+            pc.addTransceiver(videoTrack, {
                 direction: 'sendonly',
                 streams: [this.screenStream]
             });
-            this.applyScreenShareEncoding(tr.sender);
         }
+        // Encode the new viewer's sender, and keep the others' budgets in step
+        // with the mesh size.
+        this.applyScreenEncodingToAll();
         if (audioTrack) {
             pc.addTransceiver(audioTrack, {
                 direction: 'sendonly',
@@ -5499,7 +5550,7 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
         if (presenterId && presenterId === this.clientId && this.isScreenSharing && !this.screenBroadcasting) {
             this.screenBroadcasting = true;
             this.startScreenBroadcast();
-            this.throttleCameraForShare();
+            this.applyCameraEncoding();
         }
 
         const btn = document.getElementById('shareScreenBtn');
@@ -5520,7 +5571,7 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
         if (!this.isScreenSharing) return;
         console.warn('Screen share denied; presenter is', username);
         this.stopScreenBroadcast();
-        this.unthrottleCameraAfterShare();
+        this.applyCameraEncoding();
         if (this.screenStream) {
             this.screenStream.getTracks().forEach(track => track.stop());
             this.screenStream = null;
