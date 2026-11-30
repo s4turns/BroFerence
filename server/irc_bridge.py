@@ -19,8 +19,8 @@ class IRCBridge:
     # realname together and drops anything that reads as machine-generated:
     # "webrtc"/"webrtc"/"WebRTC Bridge Bot" was rejected outright with
     # "You look like a bot." These values are the ones the server accepts —
-    # verified against irc.blcknd.org — so keep them wordlike if you change them.
-    def __init__(self, server: str = "irc.blcknd.org", port: int = 6697,
+    # verified against irc.blcknd.network — so keep them wordlike if you change them.
+    def __init__(self, server: str = "irc.blcknd.network", port: int = 6697,
                  nickname: str = "BroFerence", use_ssl: bool = True,
                  ident: str = None, realname: str = "BroFerence Chat Bridge"):
         self.server = server
