@@ -12,9 +12,10 @@ Versions match the number shown in the app footer and in `README.md`.
 
 - **Screen share is far cheaper to send.** It captured at up to 60 fps and sent a fixed 4 Mbps
   to every viewer, each viewer being a separate encode. It now has two profiles, picked under
-  Options → Screen Share. **Text** (the default) is up to 1080p at 15 fps with 2.5 Mbps per
-  viewer. **Motion** is 720p at 30 fps with 4 Mbps. Above four peers each drops to 1.5 / 2.5 Mbps,
-  and low-bandwidth mode caps both at 800 kbps. The capture size no longer follows the camera
+  Options → Screen Share. **Text** (the default) is up to 1080p at 30 fps with 3 Mbps per
+  viewer, and gives up frame rate before resolution when bandwidth is short. **Motion** is 720p
+  at 30 fps with 4 Mbps, and holds its frame rate. Above four peers each drops to 2 / 2.5 Mbps,
+  and low-bandwidth mode caps both at 800 kbps (Text at 10 fps, Motion at 15). The capture size no longer follows the camera
   quality setting, so a 480p camera no longer blurs shared text. Switching profile mid-share
   retunes the live capture with no renegotiation.
 - **Camera budgets scale with the room.** Every peer used to get 1.5 Mbps at an uncapped frame

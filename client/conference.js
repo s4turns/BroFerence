@@ -5006,10 +5006,11 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
         await this.createPeerConnection(peerId, username, true, this.iceServersFallback);
     }
 
-    // Screen share profiles. 'text' keeps slides/code/docs pin-sharp at a low
-    // frame rate — screen content barely moves, and each mesh viewer is a
-    // separate encode, so every frame saved is saved N times. 'motion' trades
-    // resolution for smoothness when sharing video or anything animated.
+    // Screen share profiles. 'text' keeps slides/code/docs pin-sharp at full
+    // resolution and gives up frame rate first when bandwidth runs short. Its
+    // 30 fps cap is cheap: screen capture only emits frames when the screen
+    // changes, so a static page sends next to nothing. 'motion' trades
+    // resolution for a steady frame rate when sharing video or anything animated.
     screenShareProfile() {
         if (this.screenShareMode === 'motion') {
             return {
@@ -5021,7 +5022,7 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
         }
         return {
             width: { max: 1920 }, height: { max: 1080 },
-            frameRate: this.lowBandwidthMode ? 8 : 15,
+            frameRate: this.lowBandwidthMode ? 10 : 30,
             contentHint: 'detail',
             degradationPreference: 'maintain-resolution'
         };
@@ -5070,7 +5071,7 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
         if (this.lowBandwidthMode) return 800000;
         const large = this.peerConnections.size > 4;
         if (this.screenShareMode === 'motion') return large ? 2500000 : 4000000;
-        return large ? 1500000 : 2500000;
+        return large ? 2000000 : 3000000;
     }
 
     // Switch profile, live if a share is running: the capture track and every
