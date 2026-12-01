@@ -2765,13 +2765,13 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
                     <span class="stat-value audio-value">--</span>
                 </div>
                 <div class="stat-row">
-                    <span class="stat-label">Res:</span>
+                    <span class="stat-label">Cam:</span>
                     <span class="stat-value res-value">--</span>
                 </div>
                 <div class="stat-row">
-                    <span class="stat-label">FPS:</span>
+                    <span class="stat-label">Cam FPS:</span>
                     <span class="stat-value fps-value">--</span>
-                </div>
+                </div>${this.shareStatRowsHtml()}
             </div>
         `;
         container.appendChild(signalBars);
@@ -2892,6 +2892,11 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
                 resSpan.textContent = (frameWidth && frameHeight) ? `${frameWidth}×${frameHeight}` : '--';
                 fpsSpan.textContent = fps !== null ? `${fps}` : '--';
 
+                // This peer's screen share, if they are presenting to us.
+                const screen = this.screenReceivers.get(peerId);
+                this.updateShareStatRows(signalBars,
+                    screen ? await this.readScreenVideoStats([screen.connection], 'inbound-rtp') : null);
+
                 // Update signal bars appearance
                 signalBars.className = 'signal-bars';
                 if (signalQuality === 4) {
@@ -2915,6 +2920,61 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
 
         // Initial update
         updateStats();
+    }
+
+    // Tooltip rows for a screen share, hidden until one is running. The Cam rows
+    // read the camera connection only; a share rides its own peer connections.
+    shareStatRowsHtml() {
+        return `
+                <div class="stat-row share-stat-row" style="display:none">
+                    <span class="stat-label">Share:</span>
+                    <span class="stat-value share-res-value">--</span>
+                </div>
+                <div class="stat-row share-stat-row" style="display:none">
+                    <span class="stat-label">Share FPS:</span>
+                    <span class="stat-value share-fps-value">--</span>
+                </div>`;
+    }
+
+    // Size and frame rate of a screen share, read from its peer connections:
+    // 'outbound-rtp' on the presenter (one encode per viewer, fps averaged) or
+    // 'inbound-rtp' on a viewer. Null when there is nothing to read yet.
+    async readScreenVideoStats(connections, rtpType) {
+        let width = null;
+        let height = null;
+        let fpsTotal = 0;
+        let fpsCount = 0;
+        for (const pc of connections) {
+            try {
+                const stats = await pc.getStats();
+                stats.forEach(report => {
+                    if (report.type !== rtpType || report.kind !== 'video') return;
+                    if (report.frameWidth) {
+                        width = report.frameWidth;
+                        height = report.frameHeight;
+                    }
+                    if (report.framesPerSecond !== undefined) {
+                        fpsTotal += report.framesPerSecond;
+                        fpsCount++;
+                    }
+                });
+            } catch (_e) {
+                // Connection closed mid-read
+            }
+        }
+        if (width === null && fpsCount === 0) return null;
+        return { width, height, fps: fpsCount ? Math.round(fpsTotal / fpsCount) : null };
+    }
+
+    updateShareStatRows(signalBars, share) {
+        signalBars.querySelectorAll('.share-stat-row').forEach(row => {
+            row.style.display = share ? '' : 'none';
+        });
+        if (!share) return;
+        signalBars.querySelector('.share-res-value').textContent =
+            (share.width && share.height) ? `${share.width}×${share.height}` : '--';
+        signalBars.querySelector('.share-fps-value').textContent =
+            share.fps !== null ? `${share.fps}` : '--';
     }
 
     stopStatsMonitoring(peerId) {
@@ -2952,13 +3012,13 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
                     <span class="stat-value audio-value">--</span>
                 </div>
                 <div class="stat-row">
-                    <span class="stat-label">Res:</span>
+                    <span class="stat-label">Cam:</span>
                     <span class="stat-value res-value">--</span>
                 </div>
                 <div class="stat-row">
-                    <span class="stat-label">FPS:</span>
+                    <span class="stat-label">Cam FPS:</span>
                     <span class="stat-value fps-value">--</span>
-                </div>
+                </div>${this.shareStatRowsHtml()}
             </div>
         `;
         localContainer.appendChild(signalBars);
@@ -3069,6 +3129,13 @@ document.getElementById('chatToggleBtn').addEventListener('click', () => this.to
             // Update resolution and FPS
             resSpan.textContent = (frameWidth && frameHeight) ? `${frameWidth}×${frameHeight}` : '--';
             fpsSpan.textContent = fps !== null ? `${fps}` : '--';
+
+            // Our own screen share, as sent to the viewers.
+            const sharePcs = this.screenBroadcasting
+                ? [...this.screenPeerConnections.values()].map(entry => entry.connection)
+                : [];
+            this.updateShareStatRows(signalBars,
+                sharePcs.length ? await this.readScreenVideoStats(sharePcs, 'outbound-rtp') : null);
 
             // Update signal bars
             signalBars.className = 'signal-bars';

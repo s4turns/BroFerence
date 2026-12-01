@@ -18,6 +18,10 @@ Versions match the number shown in the app footer and in `README.md`.
   and low-bandwidth mode caps both at 800 kbps (Text at 10 fps, Motion at 15). The capture size no longer follows the camera
   quality setting, so a 480p camera no longer blurs shared text. Switching profile mid-share
   retunes the live capture with no renegotiation.
+- **The stats tooltip shows the screen share.** While someone presents, it adds Share and Share
+  FPS rows read from the screen share's own connection. The existing rows are now labelled Cam and
+  Cam FPS. Before, a presenter's tooltip only showed the camera, which drops to 15 fps while
+  sharing, so it looked like the screen share was stuck at 15.
 - **Camera budgets scale with the room.** Every peer used to get 1.5 Mbps at an uncapped frame
   rate. It is now 1.5 Mbps / 30 fps with up to 2 peers, 1 Mbps / 24 fps with 3–4, and 600 kbps /
   20 fps with 5 or more. Budgets are rebalanced as people join and leave. Mobile capture is capped
